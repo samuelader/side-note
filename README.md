@@ -43,6 +43,20 @@ SideNote is a plugin for [Obsidian](https://obsidian.md) that allows you to add 
 
 ### Adding a Comment to Selected Text
 
+In Live Preview or Source mode, hold **Ctrl** and drag across text in your note.
+Release the mouse to type in the sidebar. On a Mac, use the **Control (⌃)** key.
+
+On macOS, **Shift-drag** across a passage to dictate a comment. When the sidebar
+shows **Listening on this Mac**, speak, then click **Stop dictation**. Review the
+text and press **⌘ Enter** to save. Escape cancels. The microphone stops after
+five minutes, or earlier when you stop or cancel. Audio stays in memory and
+Whisper transcribes it on your Mac.
+
+For dictation on another Mac, install `whisper.cpp` with Homebrew and put the
+[English base model](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-base.en.bin)
+at `~/Library/Application Support/SideNote/models/ggml-base.en.bin`.
+Allow Obsidian to use the microphone when macOS asks.
+
 1. **Select text** in the editor (minimum 3 characters recommended, 10+ characters for best accuracy)
 2. **Right-click** the selected text and choose "Add comment to selection"
    - Or use the command palette (`Cmd/Ctrl + P`) → "Side Note: Add comment to selection"

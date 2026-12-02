@@ -4,6 +4,7 @@ import { buildMarkdownBlock as buildCommentMarkdownBlock } from "./core/markdown
 import { SideNoteView } from "./SideNoteView";
 import { SideNoteSettingTab } from "./SideNoteSettingTab";
 import { createHighlightPlugin, forceUpdateEffect, EditorWithCM } from "./highlightPlugin";
+import { dragComment, CommentInput } from "./dragComment";
 import { switchToSideNoteView, generateHash, generateCommentId } from "./utils";
 import { DEFAULT_SETTINGS } from "./types";
 import type { CommentColor, PluginData, SideNoteSettings } from "./types";
@@ -89,7 +90,10 @@ export default class SideNote extends Plugin {
         this.applyHighlightColor();
         await this.migrateComments();
 
-        this.registerEditorExtension([createHighlightPlugin(this)]);
+        this.registerEditorExtension([
+            createHighlightPlugin(this),
+            dragComment((note, input) => { void this.openAddCommentModal(note.editor, note.file?.path, note, input); }),
+        ]);
         this.registerMarkdownPreviewHighlights();
 
         this.registerFreshSettingTab();
@@ -271,7 +275,7 @@ export default class SideNote extends Plugin {
         const { workspace } = this.app;
 
         const leaves = workspace.getLeavesOfType("sidenote-view");
-        let leaf = leaves.length > 0 ? leaves[0] : null;
+        let leaf = leaves.find(candidate => candidate.getRoot() === workspace.rightSplit) ?? leaves[0] ?? null;
 
         if (!leaf) {
             const rightLeaf = workspace.getRightLeaf(false);
@@ -282,9 +286,10 @@ export default class SideNote extends Plugin {
         }
 
         if (leaf) {
-            workspace.revealLeaf(leaf);
+            await workspace.revealLeaf(leaf);
             if (leaf.view instanceof SideNoteView) {
                 leaf.view.updateActiveFile(workspace.getActiveFile());
+                return leaf.view;
             }
         }
     }
@@ -385,18 +390,14 @@ export default class SideNote extends Plugin {
         };
     }
 
-    private async openAddCommentModal(editor: Editor, filePath: string | undefined, view?: unknown) {
+    private async openAddCommentModal(editor: Editor, filePath: string | undefined, view?: unknown, input: CommentInput = "type") {
         const target = await this.getSelectionTarget(editor, filePath, view);
         if (!target) {
             new Notice("Please select some text to add a comment.");
             return;
         }
-        await this.activateView();
-        this.app.workspace.getLeavesOfType("sidenote-view").forEach(leaf => {
-            if (leaf.view instanceof SideNoteView) {
-                leaf.view.openInlineNewComment(target);
-            }
-        });
+        const sidebar = await this.activateView();
+        sidebar?.openInlineNewComment(target, input);
     }
 
     // Adds a comment with an empty body so the selection is highlighted without

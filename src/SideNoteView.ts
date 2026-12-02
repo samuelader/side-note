@@ -8,6 +8,8 @@ import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
 import { ConfirmDiscardModal } from "./ConfirmDiscardModal";
 import { generateCommentId } from "./utils";
 import { attachLinkSuggest } from "./LinkSuggestModal";
+import { LocalDictation } from "./localDictation";
+import type { CommentInput } from "./dragComment";
 
 interface PendingAdd {
     filePath: string;
@@ -30,6 +32,7 @@ export class SideNoteView extends ItemView {
     private editingDraft = "";
     private pendingAdd: PendingAdd | null = null;
     private pendingAddDraft = "";
+    private dictation: LocalDictation | null = null;
     private activeScope: Scope | null = null;
     /** 次の描画で textarea にフォーカスを当てるか。ユーザーが明示的に編集を開始した時だけ true になる */
     private focusOnNextRender = false;
@@ -61,6 +64,14 @@ export class SideNoteView extends ItemView {
             this.containerEl.querySelectorAll<HTMLElement>('.sidenote-action-menu.visible')
                 .forEach(m => m.classList.remove('visible'));
         });
+        const visibility = new IntersectionObserver(entries => {
+            if (this.dictation && entries[entries.length - 1].intersectionRatio < 0.01) {
+                this.stopHiddenDictation();
+                this.renderComments();
+            }
+        }, { threshold: [0, 0.01] });
+        visibility.observe(this.containerEl);
+        this.register(() => visibility.disconnect());
         this.renderComments();
     }
 
@@ -100,7 +111,27 @@ export class SideNoteView extends ItemView {
      * Called from main.ts when the user triggers "add comment" from the editor or command.
      * Switches to Current File view, renders the inline add form, and focuses the textarea.
      */
-    public openInlineNewComment(info: PendingAdd): void {
+    public openInlineNewComment(info: PendingAdd, input: CommentInput = "type"): void {
+        const editing = this.plugin.commentManager.getComments().find(c => c.id === this.editingCommentId);
+        if (this.dictation || this.pendingAddDraft.trim() || (editing && editing.comment !== this.editingDraft)) {
+            new ConfirmDiscardModal(this.app, () => this.startNewComment(info, input), () => {
+                const path = this.pendingAdd?.filePath ?? editing?.filePath;
+                const file = path && this.app.vault.getAbstractFileByPath(path);
+                if (file instanceof TFile) this.file = file;
+                this.showAllNotes = false;
+                this.focusOnNextRender = true;
+                this.renderComments();
+            }).open();
+            return;
+        }
+        this.startNewComment(info, input);
+    }
+
+    private startNewComment(info: PendingAdd, input: CommentInput): void {
+        const file = this.app.vault.getAbstractFileByPath(info.filePath);
+        if (!(file instanceof TFile)) return;
+        this.cancelDictation();
+        this.file = file;
         this.showAllNotes = false;
         this.editingCommentId = null;
         this.editingDraft = "";
@@ -109,7 +140,45 @@ export class SideNoteView extends ItemView {
         this.pendingAddSelectionStart = null;
         this.pendingAddSelectionEnd = null;
         this.focusOnNextRender = true;
+        if (input === "dictate") void this.dictate(info);
+        else this.renderComments();
+    }
+
+    private cancelDictation() {
+        this.dictation?.cancel();
+        this.dictation = null;
+    }
+
+    private stopHiddenDictation() {
+        // Release the microphone, but finish transcribing into its original draft.
+        if (this.dictation?.phase === "starting") this.cancelDictation();
+        else if (this.dictation?.phase === "recording") this.dictation.stop();
+    }
+
+    private async dictate(target: PendingAdd) {
+        const session = this.dictation = new LocalDictation(() => {
+            const active = this.containerEl.ownerDocument.activeElement;
+            if (active?.matches(".sidenote-edit-textarea")) this.focusOnNextRender = true;
+            this.renderComments();
+        });
         this.renderComments();
+        try {
+            const words = await session.run();
+            if (this.dictation !== session || this.pendingAdd !== target) return;
+            this.pendingAddDraft = [this.pendingAddDraft.trimEnd(), words].filter(Boolean).join(" ");
+            this.pendingAddSelectionStart = this.pendingAddSelectionEnd = this.pendingAddDraft.length;
+        } catch (error) {
+            if (this.dictation === session) {
+                const message = error instanceof Error ? error.message : String(error);
+                new Notice("SideNote dictation: " + message);
+            }
+        } finally {
+            if (this.dictation === session) {
+                this.cancelDictation();
+                this.focusOnNextRender = this.file?.path === target.filePath && !this.showAllNotes && this.containerEl.isShown();
+                this.renderComments();
+            }
+        }
     }
 
     private getFileTitle(filePath: string): string {
@@ -490,6 +559,7 @@ export class SideNoteView extends ItemView {
         attachLinkSuggest(this.app, textarea, pa.filePath, syncAddDraft);
 
         const saveNew = async () => {
+            if (this.dictation) return;
             const text = this.pendingAddDraft.trim();
             if (!text && !this.canSaveEmpty(pa.isNoteComment)) return;
             const info = this.pendingAdd!;
@@ -514,6 +584,7 @@ export class SideNoteView extends ItemView {
 
         const cancelNew = () => {
             const discard = () => {
+                this.cancelDictation();
                 this.pendingAdd = null;
                 this.pendingAddDraft = "";
                 this.pendingAddSelectionStart = null;
@@ -521,7 +592,10 @@ export class SideNoteView extends ItemView {
                 this.renderComments();
             };
             if (this.pendingAddDraft.trim() !== "") {
-                new ConfirmDiscardModal(this.app, discard, () => textarea.focus()).open();
+                new ConfirmDiscardModal(this.app, discard, () => {
+                    this.focusOnNextRender = true;
+                    this.renderComments();
+                }).open();
             } else {
                 discard();
             }
@@ -535,8 +609,18 @@ export class SideNoteView extends ItemView {
         });
 
         const actionsDiv = form.createDiv({ cls: "sidenote-edit-actions" });
+        if (this.dictation) {
+            const phase = this.dictation.phase;
+            form.createEl("p", { text: phase === "starting" ? "Waiting for microphone…" :
+                phase === "recording" ? "Listening on this Mac…" : "Transcribing on this Mac…", attr: { role: "status" } });
+            if (phase === "recording") {
+                const stop = actionsDiv.createEl("button", { text: "Stop dictation", cls: "mod-cta" });
+                stop.onclick = () => this.dictation?.stop();
+            }
+        }
         const quoteBtn = actionsDiv.createEl("button", { text: "Quote selection", cls: "sidenote-edit-quote" });
         const addBtn = actionsDiv.createEl("button", { text: "Add", cls: "mod-cta sidenote-edit-save" });
+        addBtn.disabled = !!this.dictation;
         const cancelBtn = actionsDiv.createEl("button", { text: "Cancel", cls: "sidenote-edit-cancel" });
 
         quoteBtn.addEventListener('click', (e) => {
@@ -572,6 +656,9 @@ export class SideNoteView extends ItemView {
     }
 
     public renderComments() {
+        if (this.dictation && (this.showAllNotes || this.file?.path !== this.pendingAdd?.filePath || this.editingCommentId)) {
+            this.stopHiddenDictation();
+        }
         this.popEditScope();
         this.containerEl.empty();
         this.containerEl.addClass("sidenote-view-container");
@@ -664,7 +751,10 @@ export class SideNoteView extends ItemView {
                     emptyStateEl.createEl("p", { text: "Check 'Resolved' above to show them." });
                 } else {
                     emptyStateEl.createEl("p", { text: "No comments for this file yet." });
-                    emptyStateEl.createEl("p", { text: "Select text in your note and use the 'add comment to selection' command to get started." });
+                    const hint = Platform.isMacOS && Platform.isDesktopApp
+                        ? "Ctrl-drag across text to type a comment. Shift-drag to dictate."
+                        : "Select text in your note and use the 'add comment to selection' command to get started.";
+                    emptyStateEl.createEl("p", { text: hint });
                 }
             }
         } else {
@@ -725,5 +815,8 @@ export class SideNoteView extends ItemView {
         return { filePath: this.file?.path ?? null };
     }
 
-    onunload() {}
+    onunload() {
+        this.cancelDictation();
+        this.popEditScope();
+    }
 }
