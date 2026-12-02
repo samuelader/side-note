@@ -1,4 +1,6 @@
 import { App, MarkdownView, Notice, Plugin, PluginSettingTab, TFile, Editor } from "obsidian";
+import type { MarkdownSectionInformation } from "obsidian";
+import { previewSource } from "./previewSource";
 import { Comment, CommentManager } from "./commentManager";
 import { buildMarkdownBlock as buildCommentMarkdownBlock } from "./core/markdownCommentBlocks";
 import { SideNoteView } from "./SideNoteView";
@@ -294,14 +296,14 @@ export default class SideNote extends Plugin {
         }
     }
 
-    async onCommentsChanged(message: string) {
+    async onCommentsChanged(message?: string) {
         await this.saveData();
         this.app.workspace.getLeavesOfType("sidenote-view").forEach(leaf => {
             if (leaf.view instanceof SideNoteView) leaf.view.renderComments();
         });
         this.refreshEditorDecorations();
         this.rerenderReadingViews();
-        new Notice(message);
+        if (message) new Notice(message);
     }
 
     // Reading view highlights are added only when the page is rendered (by the
@@ -382,6 +384,8 @@ export default class SideNote extends Plugin {
             filePath,
             isNoteComment: false,
             selectedText: selection,
+            startOffset: editor.posToOffset(cursorStart),
+            endOffset: editor.posToOffset(cursorEnd),
             selectedTextHash: await generateHash(selection),
             startLine: cursorStart.line,
             startChar: cursorStart.ch,
@@ -390,14 +394,30 @@ export default class SideNote extends Plugin {
         };
     }
 
-    private async openAddCommentModal(editor: Editor, filePath: string | undefined, view?: unknown, input: CommentInput = "type") {
+    private async openAddCommentModal(editor: Editor, filePath: string | undefined, view?: unknown, input?: CommentInput) {
         const target = await this.getSelectionTarget(editor, filePath, view);
         if (!target) {
             new Notice("Please select some text to add a comment.");
             return;
         }
+        let highlightId: string | undefined;
+        if (input) {
+            const existing = this.commentManager.getCommentsForFile(target.filePath).find(c =>
+                c.color === "lavender" && !c.resolved && !c.isOrphaned &&
+                c.startOffset === target.startOffset && c.endOffset === target.endOffset &&
+                c.selectedText === target.selectedText);
+            if (existing) {
+                highlightId = existing.id;
+            } else {
+                highlightId = generateCommentId();
+                this.commentManager.addComment({
+                    ...target, id: highlightId, color: "lavender", comment: "", timestamp: Date.now(), isOrphaned: false,
+                });
+                await this.onCommentsChanged();
+            }
+        }
         const sidebar = await this.activateView();
-        sidebar?.openInlineNewComment(target, input);
+        sidebar?.openInlineNewComment({ ...target, highlightId }, input);
     }
 
     // Adds a comment with an empty body so the selection is highlighted without
@@ -527,11 +547,11 @@ export default class SideNote extends Plugin {
         // Runs in Reading view and also on blocks Live Preview renders as widgets
         // (e.g. table cells), where the CM6 decorations cannot reach the text.
         this.registerMarkdownPostProcessor((element, context) => {
-            this.applyRenderedHighlights(element, context.sourcePath);
+            this.applyRenderedHighlights(element, context.sourcePath, context.getSectionInfo(element));
         });
     }
 
-    private applyRenderedHighlights(element: HTMLElement, sourcePath: string) {
+    private applyRenderedHighlights(element: HTMLElement, sourcePath: string, section?: MarkdownSectionInformation | null) {
         // Unwrap highlights from a previous pass so this can be re-run on live DOM.
         const existing = element.querySelectorAll('.sidenote-highlight-preview');
         existing.forEach(span => span.replaceWith(...Array.from(span.childNodes)));
@@ -540,7 +560,8 @@ export default class SideNote extends Plugin {
 
         const comments = this.commentManager
             .getCommentsForFile(sourcePath)
-            .filter(c => !c.isOrphaned && !!c.selectedText);
+            .filter(c => !c.isOrphaned && !c.resolved && !!c.selectedText &&
+                (!section || c.startLine <= section.lineEnd && c.endLine >= section.lineStart));
 
         if (!comments.length) return;
 
@@ -560,48 +581,66 @@ export default class SideNote extends Plugin {
         if (!fullText.length) return;
 
         const wraps: Array<{ start: number; end: number; comment: Comment }> = [];
-        for (const comment of comments) {
-            if (!comment.selectedText) continue;
-            const idx = fullText.indexOf(comment.selectedText);
-            if (idx !== -1) wraps.push({ start: idx, end: idx + comment.selectedText.length, comment });
-        }
-
-        if (!wraps.length) return;
-
-        const findPos = (absolute: number): { node: Text; offsetInNode: number } | null => {
-            for (const entry of textNodes) {
-                if (absolute >= entry.start && absolute <= entry.end) {
-                    return { node: entry.node, offsetInNode: absolute - entry.start };
+        if (section) {
+            // Match rendered text runs to the source *inside this section*. Markdown
+            // delimiters can separate runs but do not take up space on the page.
+            const lines = section.text.split(/\r?\n/, section.lineEnd + 1).slice(section.lineStart);
+            const source = lines.join("\n");
+            const visible = previewSource(source, element.ownerDocument);
+            const starts: number[] = [];
+            let pos = 0;
+            for (const line of lines) {
+                starts.push(pos);
+                pos += line.length + 1;
+            }
+            const ranges = comments.map(comment => ({
+                comment,
+                from: visible.offsetAt(comment.startLine < section.lineStart ? 0 : starts[comment.startLine - section.lineStart] + comment.startChar),
+                to: visible.offsetAt(comment.endLine > section.lineEnd ? source.length : starts[comment.endLine - section.lineStart] + comment.endChar),
+            }));
+            let cursor = 0;
+            for (const { node, start } of textNodes) {
+                const at = visible.text.indexOf(node.data, cursor);
+                if (at === -1) continue;
+                cursor = at + node.length;
+                for (const { from, to, comment } of ranges) {
+                    const left = Math.max(from, at), right = Math.min(to, cursor);
+                    if (left < right) wraps.push({ start: start + left - at, end: start + right - at, comment });
                 }
             }
-            return null;
-        };
-
-        wraps.sort((a, b) => b.start - a.start);
-
-        for (const wrap of wraps) {
-            const startPos = findPos(wrap.start);
-            const endPos = findPos(wrap.end);
-            if (!startPos || !endPos) continue;
-
-            try {
-                const range = document.createRange();
-                range.setStart(startPos.node, startPos.offsetInNode);
-                range.setEnd(endPos.node, endPos.offsetInNode);
-
-                const span = document.createElement('span');
-                span.classList.add('sidenote-highlight', 'sidenote-highlight-preview');
-                span.dataset.commentId = wrap.comment.id;
-                if (wrap.comment.color) span.dataset.sidenoteColor = wrap.comment.color;
-                span.addEventListener('click', (event: MouseEvent) => {
-                    if (event.button !== 0) return;
-                    void this.activateViewAndHighlightComment(wrap.comment.id);
+        } else {
+            // Live Preview widgets can render without a source section.
+            for (const comment of comments) {
+                if (comment.color === "lavender") continue; // No source range to identify this occurrence.
+                const idx = fullText.indexOf(comment.selectedText);
+                if (idx !== -1) wraps.push({ start: idx, end: idx + comment.selectedText.length, comment });
+            }
+        }
+        // Split individual text nodes so a mark can cross links, emphasis or
+        // paragraphs without moving the HTML elements that provide the formatting.
+        for (const { node, start, end } of textNodes) {
+            const covers = wraps.filter(w => w.start < end && w.end > start);
+            const edges = new Set<number>();
+            for (const w of covers) {
+                edges.add(Math.max(start, w.start));
+                edges.add(Math.min(end, w.end));
+            }
+            const cuts = Array.from(edges).sort((a, b) => b - a);
+            for (let i = 1; i < cuts.length; i++) {
+                const left = cuts[i], right = cuts[i - 1];
+                const cover = covers.find(w => w.start <= left && w.end >= right);
+                if (!cover) continue;
+                const range = element.ownerDocument.createRange();
+                range.setStart(node, left - start);
+                range.setEnd(node, right - start);
+                const span = element.ownerDocument.createElement("span");
+                span.className = "sidenote-highlight sidenote-highlight-preview";
+                span.dataset.commentId = cover.comment.id;
+                if (cover.comment.color) span.dataset.sidenoteColor = cover.comment.color;
+                span.addEventListener("click", event => {
+                    if (event.button === 0) void this.activateViewAndHighlightComment(cover.comment.id);
                 });
-                span.addEventListener('contextmenu', () => { /* keep default */ });
-
                 range.surroundContents(span);
-            } catch (e) {
-                console.warn('Failed to wrap preview highlight', e);
             }
         }
     }

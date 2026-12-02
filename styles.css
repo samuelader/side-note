@@ -447,6 +447,18 @@
 [data-sidenote-color="green"]  { --sidenote-rgb: 76, 175, 80; }
 [data-sidenote-color="blue"]   { --sidenote-rgb: 66, 133, 244; }
 [data-sidenote-color="purple"] { --sidenote-rgb: 155, 89, 182; }
+[data-sidenote-color="lavender"] { --sidenote-rgb: 155, 111, 230; }
+
+.sidenote-highlight[data-sidenote-color="lavender"]:not(.orphaned) {
+    background-color: rgba(var(--sidenote-rgb), 0.28);
+    border-bottom: none;
+    text-decoration: inherit;
+}
+
+/* Several thoughts can share part or all of a passage. Paint the paper once. */
+.sidenote-highlight[data-sidenote-color="lavender"] .sidenote-highlight[data-sidenote-color="lavender"] {
+    background-color: transparent;
+}
 
 .sidenote-highlight[data-sidenote-color] {
     --sidenote-highlight-color: rgba(var(--sidenote-rgb), var(--sidenote-highlight-opacity, 0.2));

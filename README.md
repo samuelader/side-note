@@ -46,6 +46,11 @@ SideNote is a plugin for [Obsidian](https://obsidian.md) that allows you to add 
 In Live Preview or Source mode, hold **Ctrl** and drag across text in your note.
 Release the mouse to type in the sidebar. On a Mac, use the **Control (⌃)** key.
 
+Ctrl-drag and Shift-drag save a light-purple highlight as soon as you release
+the mouse. It stays on the passage if you cancel the comment or reopen the
+note. A regular drag selects text for copying or editing. To remove a saved
+highlight, open its sidebar menu and choose **Delete**.
+
 On macOS, **Shift-drag** across a passage to dictate a comment. When the sidebar
 shows **Listening on this Mac**, speak, then click **Stop dictation**. Review the
 text and press **⌘ Enter** to save. Escape cancels. The microphone stops after

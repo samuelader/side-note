@@ -12,6 +12,9 @@ import { LocalDictation } from "./localDictation";
 import type { CommentInput } from "./dragComment";
 
 interface PendingAdd {
+    highlightId?: string;
+    startOffset?: number;
+    endOffset?: number;
     filePath: string;
     isNoteComment: boolean;
     selectedText: string;
@@ -562,9 +565,14 @@ export class SideNoteView extends ItemView {
             if (this.dictation) return;
             const text = this.pendingAddDraft.trim();
             if (!text && !this.canSaveEmpty(pa.isNoteComment)) return;
-            const info = this.pendingAdd!;
+            const highlight = this.plugin.commentManager.getComments().find(c => c.id === pa.highlightId);
             this.pendingAdd = null;
             this.pendingAddDraft = "";
+            if (highlight && !highlight.comment) {
+                await this.plugin.editComment(highlight.id, text);
+                return;
+            }
+            const info = highlight ?? pa;
             const newComment: Comment = {
                 id: generateCommentId(),
                 filePath: info.filePath,
@@ -572,11 +580,14 @@ export class SideNoteView extends ItemView {
                 startChar: info.startChar,
                 endLine: info.endLine,
                 endChar: info.endChar,
+                startOffset: info.startOffset,
+                endOffset: info.endOffset,
                 selectedText: info.selectedText,
                 selectedTextHash: info.selectedTextHash,
                 comment: text,
                 timestamp: Date.now(),
-                isOrphaned: false,
+                isOrphaned: highlight ? highlight.isOrphaned : false,
+                color: highlight?.color,
                 isNoteComment: info.isNoteComment,
             };
             await this.plugin.addComment(newComment);
@@ -738,6 +749,7 @@ export class SideNoteView extends ItemView {
             // Inline add form (shown when triggered from the editor or note-comment button)
             if (this.pendingAdd && this.pendingAdd.filePath === this.file.path) {
                 this.renderInlineAddForm(commentsContainer);
+                commentsForFile = commentsForFile.filter(c => c.id !== this.pendingAdd?.highlightId || !!c.comment);
             }
 
             if (commentsForFile.length > 0) {
@@ -752,7 +764,7 @@ export class SideNoteView extends ItemView {
                 } else {
                     emptyStateEl.createEl("p", { text: "No comments for this file yet." });
                     const hint = Platform.isMacOS && Platform.isDesktopApp
-                        ? "Ctrl-drag across text to type a comment. Shift-drag to dictate."
+                        ? "Ctrl-drag to highlight and type. Shift-drag to highlight and dictate. Both leave a light-purple mark."
                         : "Select text in your note and use the 'add comment to selection' command to get started.";
                     emptyStateEl.createEl("p", { text: hint });
                 }

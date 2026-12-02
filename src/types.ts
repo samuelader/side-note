@@ -11,7 +11,7 @@ export type HighlightStyle = "both" | "background" | "underline" | "dashed" | "w
 // setting; these extra colors let users tell comments apart (e.g. by importance).
 // The RGB values live in styles.css under [data-sidenote-color="..."].
 export const COMMENT_COLORS = ["red", "orange", "green", "blue", "purple"] as const;
-export type CommentColor = typeof COMMENT_COLORS[number];
+export type CommentColor = typeof COMMENT_COLORS[number] | "lavender";
 
 export interface SideNoteSettings {
     commentSortOrder: "timestamp" | "position";
